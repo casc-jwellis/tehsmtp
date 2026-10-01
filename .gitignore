@@ -1,0 +1,2 @@
+# Scratch space of the test suite (child scripts, copies of src/, spools); always safe to delete.
+tests/.tmp/

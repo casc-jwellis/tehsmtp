@@ -13,8 +13,12 @@
 | V5 | A secret in a bare closure leaks through `var_dump((array)$s)` and `print_r((array)$s)`; a closure over an anonymous holder whose `__debugInfo()` is `[]` leaks through none of `var_export`, `var_dump`, `print_r`, casts, `debug_zval_dump`, `json_encode` | `Secret` storage (§8.4) |
 | V6 | The §3.9 `DotStuffer` equals whole-string stuffing over 20,000 random CRLF/dot bodies split into 1–4-byte pieces with `''` chunks inserted (0 mismatches) | §3.9; same corpus in §9.4 |
 | V7 | `serialize($e)` throws when any trace argument is a Closure, an `OpenSSLCertificate` or an `OpenSSLAsymmetricKey`; a resource serialises as `i:0;` | Serialisable traces (§8.4) |
+| V8 | K1: `stream_set_read_buffer($s, 0)` survives `enable_crypto`, and one `fread($s, 32768)` returns at most one TLS record (≤ 16384 bytes) and drains it. `stream_select` does see plaintext left inside OpenSSL, because it moves those bytes into PHP's buffer (`unread_bytes` > 0). After that, an `fread` asking for more than `unread_bytes` blocks until the stream timeout: after a 64-byte probe, the rest of a 102-byte reply arrived only at the 5 s deadline | Every read asks for `READ_CHUNK`, including the §3.6 and §4.4 probes (not 64); `readSome` reads `min($max, unread_bytes)` when `unread_bytes` > 0; TLS reads return ≤ 16 KiB |
+| V9 | K2: after a TLS 1.3 handshake, the session tickets make `pollReadable()` true about 10 ms later, and `readSome(…, 0.2)` then returns Timeout with nothing lost (TLS 1.2 is never readable). A server close (close_notify, bare FIN or a killed process) reads as `''` with meta `eof` true, but only if a `stream_select` preceded the `fread`; otherwise, on TLS, `eof` stays false (PHP derives it from a stale C errno), so `StreamByteStream` treats `''` from a blocking TLS read as Eof. The flags are per call. `feof()` blocks while only a ticket is pending, whatever `stream_set_timeout` says; on TLS, `stream_set_timeout(0, 0)` means no timeout; a write after the close returns 0 | The §3.6 and §4.4 probe rules stand. `StreamByteStream` never calls `feof()`. It classifies by `stream_get_meta_data()`: bytes, else `timed_out`, else `eof`, else Error; `''` and `false` alike. With no time left it returns Timeout without a call, otherwise it passes ≥ 1 µs; `writeSome` treats 0 as a failure |
+| V10 | K3: a blocking `stream_socket_enable_crypto` on a `tcp://` stream (STARTTLS or implicit) is bounded by `stream_socket_client`'s timeout argument. The limit applies afresh to each call and cannot be stretched: 2.0 → 2.01 s, 5.0 → 5.00 s, 1.5 → 1.51 s, even against a trickling server. `stream_set_timeout` never bounds it, and `default_socket_timeout` only does when the argument is omitted. A timeout warns "SSL: Handshake timed out" and leaves the stream non-blocking | D22 holds with no v1.x change: `StreamConnector` always passes `Timeouts->connect` explicitly; after a handshake timeout the stream is closed at once |
+| V11 | Under opcache, the optimiser's dead-code elimination removes `$param = null;` (and `= ''`) as a dead store when the parameter can hold only a string, so the raw value stays in the trace; `\settype($param, 'null')` (an internal call with a by-reference argument) survives in every case. Found by track F; checked by `tests/unit/Secret/ScrubTest.php` in an opcache child with `file_update_protection=0` | Every scrub step (§2.5, §8.4) empties the parameter with `\settype($param, 'null')` |
 
-The spike results (K1–K3, §11) are appended as V8–V10.
+The spike results (K1–K3, §11) are appended as V8–V10; V11 came from the build.
 
 ---
 
@@ -160,37 +164,37 @@ $mailer->close();                                     // QUIT, then 221; never t
 ## 2. Class, enum and interface inventory
 
 ### 2.1 File rules and order
+**Packaging amendment (Resolved decision 8).** The library ships as **five files in `src/`** instead of one; the user allowed up to about six. The class inventory, order and every convention below are unchanged; only the split is new. Callers copy `src/` and `require_once 'src/tehsmtp.php'`, which loads the rest.
 ```
-tehsmtp.php   (~4.8k lines, 45 declarations)
-<?php
-/** §0 docblock: quick start, requirements, extension matrix, table of contents */
-declare(strict_types=1);                  // first statement (only a comment precedes it)
-namespace Tehsmtp;                        // one unbraced namespace
-if (!\class_exists(SmtpException::class, false)) {   // the ONLY other top-level statement
-    // EVERY declaration, in topological order. Declarations in a conditional block are never hoisted or
-    // early-bound, with or without opcache (V1, V4): a second include or bundled copy skips the whole block.
+src/tehsmtp.php  entry point + core (25 declarations)
+    <?php  /** §0 docblock: quick start, requirements, extension matrix, file map */
+    declare(strict_types=1); namespace Tehsmtp;
+    if (!\class_exists(SmtpException::class, false)) {   // the ONLY top-level statement after namespace
 §1  interfaces    TehsmtpException, Clock, RandomSource, ByteStream, Connector
 §2  enums         Tls, PlaintextAuth, AuthMethod, Outcome, Reason, Stage, Scope, IoEvent; State @internal
 §3  exceptions    SmtpException, DeliveryUnknownException, MessageException, ConfigException, UsageException
-§4  public values Secret, Timeouts, Address, Reply, RecipientResult, Result, SystemClock, SystemRandom
-§5  public facade Message, Dkim, Mailer
-──────── @internal: final classes with public methods so tests can reach them; no BC promise ────────
-§6  Text, Encoder, Idna, Guard
-§7  Renderer, Rendered, Spool, DkimCanon
-§8  Capabilities, Wire, DotStuffer, Sasl, Session
-§9  StreamByteStream, StreamConnector
-}                                         // end of the guard block; nothing after it
+§4  core values   Secret, Timeouts, SystemClock, SystemRandom
+§6a helpers       Text, Guard
+        require_once __DIR__ . '/Message.php';  require_once __DIR__ . '/Dkim.php';
+        require_once __DIR__ . '/Protocol.php'; require_once __DIR__ . '/Mailer.php';
+    }                                            // end of the guard block; nothing after it
+src/Message.php   Address, Message; Encoder, Idna; Renderer, Rendered, Spool            (7)
+src/Dkim.php      Dkim, DkimCanon                                                        (2)
+src/Protocol.php  Reply; Capabilities, Wire, DotStuffer, Sasl, Session; StreamByteStream, StreamConnector (8)
+src/Mailer.php    Mailer, RecipientResult, Result                                        (3)
 ```
-**Declarations: 45** = 5 interfaces + 9 enums + 5 exceptions + 8 public values + 3 facade + 15 internals. The anonymous holder class inside `Secret` is an expression and not counted. The sentinel is `SmtpException` because every version of the file declares it; since nothing is hoisted, the check always runs before anything in the block exists.
+**Every file has the same shape:** `<?php`, a docblock, `declare(strict_types=1);`, `namespace Tehsmtp;`, then ONE guard `if (!\class_exists(<first class in the file>::class, false)) { … }` holding only declarations (and, in `tehsmtp.php` only, the four `require_once` lines at the end of the block). Declarations inside a conditional block are never hoisted or early-bound, with or without opcache (V1, V4), so a second include of the entry point, or a second copy of the whole `src/` folder, skips everything. The sub-files are loaded only by the entry point, after the core, so interfaces always precede their implementers (`StreamByteStream` implements `ByteStream`, and so on). No sub-file declares an interface. No file uses `use` imports (illegal inside a block) or traits; global classes are written fully qualified.
+**Declarations: 45** = 5 interfaces + 9 enums + 5 exceptions + 8 public values + 3 facade + 15 internals (25 + 7 + 2 + 8 + 3 across the five files). The anonymous holder class inside `Secret` is an expression and not counted. The sentinel is `SmtpException` because every version of the file declares it; since nothing is hoisted, the check always runs before anything in the block exists.
 
-**Written conventions**, enforced by review and the release read-through (R6), with one automated check (last item):
+**Written conventions**, enforced by review and the release read-through (R6), and by the token-scan checks named in the last item:
 - **Structure.** `<?php` first (text before it would be output on every include), then the §0 docblock, then `declare(strict_types=1)` as the first statement; one unbraced namespace; the guard `if` is the only other top-level statement (no top-level `return`, function or statement, nothing after the block); the block holds only interface, enum and class declarations.
 - **Topological order for every declaration**, because nothing in the block is hoisted: an interface before anything implementing it (the exceptions implement `TehsmtpException`; System\*/Stream\* classes theirs). No class extends a userland class. Types, defaults and constant expressions resolve lazily and impose no order.
 - **8.1 syntax and symbols only.** Allowed: enums, promoted readonly properties, `new` in initialisers, `never`, first-class callables, anonymous classes. **Not allowed**, by the version that added it. 8.2: readonly classes, DNF types, standalone `true`/`false`/`null` types, constants in traits, an enum's `->value` or `->name` in a constant expression, and the symbols `SensitiveParameterValue`, `ini_parse_quantity`, `memory_reset_peak_usage`, `openssl_cipher_key_length`, `sodium_crypto_stream_xchacha20_xor_ic` and anything under `Random\` (never `catch (\Random\RandomException)`: 8.1's `random_bytes` throws `\Exception`, G28). 8.3: typed class constants, `#[\Override]`, a dynamic class-constant fetch `C::{$x}`, static-variable initialisers that are not constant expressions, re-initialising a readonly property in `__clone`, and `json_validate`, `mb_str_pad`, `str_increment`, `str_decrement`, `stream_context_set_options`.
 - **Readonly and clone.** 8.1 and 8.2 cannot re-assign a readonly property on a clone, so builders (`Message`) use private mutable properties and value objects (`Rendered`, `Reply`) are rebuilt through their constructors.
 - **Forbidden in the shipped file:** `PHP_EOL`; `strtolower`, `strtoupper`, `ucfirst`, `lcfirst`, `ucwords` (locale-dependent on 8.1; use `Text::lower/upper`); `mb_encode_mimeheader`, `iconv_mime_encode`, `quoted_printable_encode`, `chunk_split`; `fgets`, `stream_get_line`; `pfsockopen`, `STREAM_CLIENT_PERSISTENT`, `set_time_limit`, `ignore_user_abort`, `ini_set`; `assert(`, `uniqid`, `mt_rand`, `rand(`; the `TLS_CLIENT`, `SSLv23_*` and `ANY_CLIENT` constants; `@`-suppression, `error_get_last`, `set_error_handler` outside `Guard`; `$_SERVER`; `filter_var`; `base64_decode` without strict `true`.
+- **Float comparisons.** Never negate a float comparison (`!($x > 0.0)`): opcache's optimiser rewrites it as `$x <= 0.0`, which lets NAN through; write `\is_nan($x) || $x <= 0.0` (verified on 8.3 with opcache, with and without JIT).
 - **Guard frames.** Every `Guard::run` closure is a single internal-function call whose arguments are variables, literals, property reads or `->reveal()`. No userland code runs inside a Guard frame, so our own bugs (an undefined key, say) are never collected as warnings (§8.4). The only static property is `Guard::$deprecationSink`; nothing in the shipped file assigns it.
-- **The one automated check:** `SyntaxFloorTest` (§9.5) flags every "Not allowed" item a token scan can see (all but the static-initialiser rule), in `tehsmtp.php` and `tests/`. Why this one: the dev box has only 8.3 (G38), and 8.2+ syntax and 8.2+ symbols are the slips a suite on a newer PHP cannot see, each fatal for 8.1 users on that path. The structure rules are covered by DoubleIncludeTest (§9.1), I9 by GlobalStateTest (§9.6); the forbidden-call list is a review item.
+- **The automated checks.** `SyntaxFloorTest` (§9.5) flags every "Not allowed" item a token scan can see (all but the static-initialiser rule), in `tehsmtp.php` and `tests/`. Why this one: the dev box has only 8.3 (G38), and 8.2+ syntax and 8.2+ symbols are the slips a suite on a newer PHP cannot see, each fatal for 8.1 users on that path. The structure rules are covered by DoubleIncludeTest (§9.1), I9 by GlobalStateTest (§9.6). At release R6 two more token scans over the five files in `src/` were added, so the release read-through no longer has to catch them: `ForbiddenCallsTest` (the whole "Forbidden" list, with a negative control) and `GuardFramesTest` (the Guard-frame rule); `ReadmeTest` keeps README.md true to the code.
 
 **Inclusion.** `require_once` is the documented way in. A second include through another path, or a second bundled copy, is a no-op (opcache on and off, V4). If two *different* versions are bundled, the first one loaded wins; `Mailer::VERSION` shows which, and the README recommends a single copy.
 
@@ -409,7 +413,7 @@ final class Mailer {
     //          preflight(Rendered, envelope, Capabilities): array (mail params, warnings); deliver(...): Result
 }
 ```
-**Constructor contract (scrub, then validate; §8.4).** The first statements empty every parameter that must not reach a trace: `password`, and `oauthToken` when it is a string or `Secret`, go through `Secret::wrap`; a Closure `oauthToken` becomes the provider property; `logger`, `verifyPeer`, `clock`, `random` and `connector` move to properties; each of these parameters is then assigned `null`. Nothing before that can throw. Only then does validation run, in private methods whose arguments are scalars or library objects, raising `ConfigException` for:
+**Constructor contract (scrub, then validate; §8.4).** The first statements empty every parameter that must not reach a trace: `password`, and `oauthToken` when it is a string or `Secret`, go through `Secret::wrap`; a Closure `oauthToken` becomes the provider property; `logger`, `verifyPeer`, `clock`, `random` and `connector` move to properties; each of these parameters is then emptied with `\settype($param, 'null')` (a plain `$param = null` is a dead store that opcache's optimiser removes, V11). Nothing before that can throw. Only then does validation run, in private methods whose arguments are scalars or library objects, raising `ConfigException` for:
 - host syntax (a name, or IPv4/IPv6 with or without brackets); port 1–65535; `connectAddress` and `bindTo` syntax; `idDomain` not a valid domain (converted to an A-label with `Idna::toAscii`, so it can never carry CR, LF, SP or `>` into Message-ID);
 - credentials: both `password` and `oauthToken`; a credential without `username`; an `authMethod` that doesn't match the credential type; an empty credential, NUL or invalid UTF-8 (checked on the `Secret` in a private method whose only arguments are objects); `Opportunistic` with any credential; `None` with credentials under `PlaintextAuth::Never`; `authInitialResponse` outside `'auto'`/`'always'`/`'never'`;
 - TLS: any TLS mode without ext-openssl; `tlsMin` outside the allowed set, or `'1.3'` with `OPENSSL_VERSION_NUMBER < 0x10101000`; badly formatted pins; `sslOptions` keys outside the allowlist; `insecureSkipVerify`, `caFile` or `pins` with `None` or `Opportunistic`; `verifyPeer` with `None`;
@@ -474,10 +478,10 @@ The factories scrub `key` and `passphrase` before validating (§8.4), a key obje
 ### 2.6 Internals (compact)
 Helpers whose behaviour lives in the sections named, by method:
 - **`Text`** (bytes, ASCII and UTF-8; never mbstring or ctype): `crlf` (`/\r\n|\r|\n/` → CRLF), `isUtf8` (`preg_match('//u')`), `assertClean($s, $field, $allowTab)` (throws `MessageException(injection)`), `assertFieldName` (§6.2), `lower`/`upper` (`strtr`; 8.1 `strtolower` is locale-dependent), `sanitize($s, $max = 512)` (display only, §8.5), `isIpLiteral`, `isLoopbackIp` (127/8, ::1, ::ffff:127/104), `socketIp(?string): ?string` (§5.1).
-- **`Encoder`**: `qp` and `base64Stream($in, $out): int` (§6.6); `encodedWords($utf8, $firstLineUsed, $maxWord, $phrase)` (§6.3); `foldUnstructured`, `foldStructured($name, list<list<string>> $items)` (§6.3); `param` (RFC 2231, §6.6); `quoteString`, `xtext`, `utf8AddrXtext` (§3.5); `date($d, bool $utc)`.
-- **`Idna`**: `toAscii` (§6.4), `punycode`. **`DkimCanon`**: static `header($field, $relaxed)`; streaming `push($chunk)`, `digest()` (§7). **`DotStuffer`**: `push($chunk): string`, `finish()` (§3.9).
+- **`Encoder`**: `qp`, `base64` (in memory) and `base64Stream($in, $out): int` (§6.6; `$out` is a stream or an object with `write(string)`, the validator tee); `encodedWords($utf8, $firstLineUsed, $maxWord, $phrase)` (§6.3); `foldUnstructured`, `foldStructured($name, list<list<string>> $items, string $separator = ',')` (§6.3; `';'` for MIME parameters, `''` for msg-id lists); `param` (RFC 2231, §6.6); `quoteString`, `xtext`, `utf8AddrXtext` (§3.5); `date($d, bool $utc)`; helpers `filename` (the §6.6 file-name cleaning), `isToken` (RFC 2045 token) and `codePoints`.
+- **`Idna`**: `toAscii(string $domain, ?string &$error = null, ?array &$warnings = null): ?string` (§6.4) returns the lower-case A-label domain, or null with `$error` set, so each caller raises `MessageException` or `ConfigException` itself; `idn-not-normalized` warnings are appended to `$warnings`. `punycode`. **`DkimCanon`**: static `header($field, $relaxed)`; streaming `push($chunk)`, `digest()` (§7). **`DotStuffer`**: `push($chunk): string`, `finish()` (§3.9).
 - **`Capabilities`**: static `fromEhlo($rawTexts, $epoch, $tls)` and `none($epoch, $tls)`; `has`, `params`, `authMechanisms`, `sizeLimit` (null unknown, 0 unlimited), `rcptMax`, `mailMax`, `epoch`, `viaHelo`, `toArray` (§3.4).
-- **`Renderer`**: `__construct(Clock, RandomSource, bool $utcDates, ?string $idDomain, ?string $spoolDir, int $spoolMemory)`, `render(Message): Rendered` (§6). **`Sasl`**: static `run(Wire, AuthMethod, string $user, Secret, string $irMode, float $t)`; `plain()` and `xoauth2()` build the credential line as a `Secret` (§5.3).
+- **`Renderer`**: `__construct(Clock, RandomSource, bool $utcDates, ?string $idDomain, ?string $spoolDir, int $spoolMemory)` (`$idDomain` already an A-label), `render(Message): Rendered` (§6); `write(string)` is the §6.1 validator tee that the encoders write the body through. **`Sasl`**: an instance, `(new Sasl(Wire $wire, float $timeout, bool $enhancedAdvertised))->run(AuthMethod, string $user, Secret, string $irMode): array`, so no static frame that can throw holds the Wire as an argument; static `plain()` and `xoauth2()` build the credential line as a `Secret` (§5.3), static `bearerToken(Secret): bool` checks a token's syntax.
 
 The classes on the trust and I/O boundaries in full:
 ```php
@@ -488,6 +492,8 @@ final class Guard {  // scoped set_error_handler; collects, restores in finally;
     static opensslErrors(): array;  static clearOpenssl(): void;
 }
 final class Rendered {  // immutable; the ONLY input DATA accepts (the trust boundary)
+    __construct(string $headers, Spool $spool, int $bodySize, bool $needsSmtpUtf8, string $messageId,
+                array $warnings, array $bodyHashes = []);   // validates; a bad section is a \LogicException (bug)
     public readonly string $headers;       // fields, each ending CRLF; no blank line
     public readonly int $bodySize;
     public readonly bool $needsSmtpUtf8;   // a raw UTF-8 local part in a header (the S1 exception)
@@ -516,17 +522,22 @@ final class Wire {  // between Session and ByteStream: buffering, caps, deadline
     assertQuiescent(): ?Reply;  assertNothingBeforeTls(): void;             // §3.6, §4.4
     takeWarnings(): array;      // bare-lf-from-server, enhanced-code-mismatch, enhanced-code-inconsistent, php-deprecation
     redacting(bool $on): void;  transcript(): array;  bufferedBytes(): int;
+    note(string $text): void;   // an informational "*  …" line for the logger and the ring (§8.5)
+    __debugInfo(): array;       // buffered, redacting, transcript only; never the ByteStream or the logger
 }
 final class Session {  // one TCP connection; created and discarded by Mailer
     __construct(Connector $c, Timeouts $t, Clock $clock, ?\Closure $log, ?\Closure $verifyPeer, array $pins);   // never throws
-    open(string $host, string $dial, int $port, bool $implicit, array $ssl, int $crypto, ?string $bindTo): Reply;
+    open(string $host, string $dial, int $port, bool $implicit, array $ssl, int $crypto, ?string $bindTo,
+         bool $requireTls = false, bool $requireAuth = false): Reply;   // the last two: tlsGate and authGate (§3.1)
     hello(string $name, bool $allowHelo): Capabilities;    // expects Greeted or NeedEhlo
     startTls(bool $opportunistic): bool;   // false = refused, plaintext continues (Opportunistic only); true ⇒ NeedEhlo
-    auth(AuthMethod $m, string $user, Secret $secret, string $irMode): void;
-    transaction(Rendered $r, string $reversePath, array $mailParams, array $rcpts): array;   // §3.7
+    auth(AuthMethod $m, string $user, Secret $secret, string $irMode): void;   // ONE attempt; the §5.2 loop is Mailer's
+    transaction(Rendered $r, string $reversePath, array $mailParams, array $rcpts,
+                bool $pipelining = true, bool $allOrNothing = false): array;   // §3.7; reports instead of throwing
     reset(): void;  noop(): bool;  probe(): bool;  quit(): void;  abort(): void;
     state(): State;  caps(): ?Capabilities;  tlsInfo(): ?array;  verified(): bool;  peerIsLoopback(): bool;
     epoch(): int;  pid(): int;  idleSeconds(): float;  transactions(): int;  localName(): ?string;
+    tls(): bool;  authenticated(): bool;  takeWarnings(): array;  transcript(): array;  note(string $text): void;
     /** @internal test seam */ forgePid(int $pid): void;   // Misuse tests on Windows, which has no fork (§9.4)
 }
 final class StreamByteStream implements ByteStream {}
@@ -655,7 +666,7 @@ readReply(stage, timeout, enhancedAdvertised, allowed3xx, &rawTexts):
 - **Raw versus display text.** Parsers (`Capabilities::fromEhlo`, the SASL challenge decode, the XOAUTH2 JSON) get the raw texts; `Reply::$lines` holds only sanitised display text (§8.5) for logs, transcript, exceptions and `Result`. Parsed text is never truncated; its only bounds are the protocol caps (Protocol error). Raw texts are not stored after the call.
 - **Enhanced codes:** `^([245])\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(?=[ \t]|$)` on the raw text of each line; the reply's code comes from line 1. A class that differs from the basic code's first digit → ignored, warning `enhanced-code-mismatch`. A later line with a valid code different from line 1's, or line 1 without one and a later line with one → warning `enhanced-code-inconsistent` (research item 58); line 1's code is still used, and a later line without a code is not flagged. `text()` strips the code from every line that has one. Enhanced codes refine a classification and never override the basic code.
 - **Why not `fgets`:** it re-arms its timeout on every receive, so a trickling server defeats any deadline (shown on 8.3).
-- **`assertQuiescent()`** runs before every command or group except the first EHLO and the first EHLO after TLS: (1) the own buffer must be empty, else Protocol (desync); (2) if `pollReadable()`, `readSome(64, PROBE)`: Timeout is benign (typically a TLS 1.3 NewSessionTicket that OpenSSL absorbed); Eof → ConnectionLost (closed while idle); bytes are parsed as a reply, a 421 handled as a 421 (Broken, Transient), anything else Protocol, Broken.
+- **`assertQuiescent()`** runs before every command or group except the first EHLO and the first EHLO after TLS: (1) the own buffer must be empty, else Protocol (desync); (2) if `pollReadable()`, `readSome(READ_CHUNK, PROBE)` (never a short read: V8): Timeout is benign (typically a TLS 1.3 NewSessionTicket that OpenSSL absorbed); Eof → ConnectionLost (closed while idle); bytes are parsed as a reply, a 421 handled as a 421 (Broken, Transient), anything else Protocol, Broken.
 
 ### 3.7 PIPELINING and the transaction (`Session::transaction`)
 ```
@@ -745,7 +756,7 @@ streamBody(r):
 ### 3.10 Timeouts
 | Stage | `new Timeouts()` | `interactive()` | Notes |
 |---|---|---|---|
-| connect (TCP **and** every TLS handshake) | 30 | 10 | PHP applies the `stream_socket_client` timeout to the handshake (G2; K3 checks STARTTLS; D22). DNS is **not** bounded (P44): see `connectAddress` |
+| connect (TCP **and** every TLS handshake) | 30 | 10 | PHP applies the `stream_socket_client` timeout to the handshake (G2; D22), implicit and STARTTLS alike (verified by K3, V10), afresh for **each** handshake, so connect plus handshake can take up to twice the value. DNS is **not** bounded (P44): see `connectAddress` |
 | greeting | 300 | 30 | |
 | command (EHLO/HELO/STARTTLS/AUTH step/RSET/NOOP; each MAIL or RCPT reply) | 300 | 30 | absolute per reply |
 | DATA → 354 | 120 | 30 | |
@@ -791,7 +802,7 @@ Rejected unless `allowUnusualPort: true`: `StartTls`, `None` or `Opportunistic` 
 
 **`verifyPeer`** (the home of this rule; D30): `fn(array $chainPem, string $host, array $tlsInfo): bool`. `$chainPem` is `list<string>`, the PEM certificates leaf first (strings, so a hook's exception stays serialisable, §8.4; `openssl_x509_read()` gives an object); `$tlsInfo` has the `Result->tls` shape. It is called **after the handshake and pins, before EHLO** (under Implicit, before the greeting is read). Only `=== true` continues; `false`, any other value or a throw is a refusal. **It can only refuse**: it never makes a session `verified` and never opens the AUTH gate. Allowed in StartTls, Implicit and Opportunistic (the place for a DANE or MTA-STS check, research item 222), rejected with `None`.
 
-**A pin mismatch or `verifyPeer` refusal:** under STARTTLS QUIT over TLS; under Implicit close (no greeting yet); then `SmtpException(TlsVerify, Permanent, previous: the hook's throwable, if any)`.
+**A pin mismatch or `verifyPeer` refusal:** under STARTTLS QUIT over TLS; under Implicit close (no greeting yet); then `SmtpException(TlsVerify, Permanent, previous: the hook's throwable, if any)`. One exception: a `UsageException` thrown by or through `verifyPeer` (re-entrancy: the hook called `send()`, `connect()` or `ping()` on the same `Mailer`, X15) propagates **as the `UsageException`**, not as `TlsVerify`: it is misuse, not a verdict on the certificate. The connection is still closed first (QUIT over TLS under StartTls, a plain close under Implicit) and is never marked verified.
 
 **Verification and the AUTH gate.** `verified` is true only after a successful handshake with both verify options on and the pins passing. `insecureSkipVerify` logs `* TLS NOT VERIFIED`, adds `tls-unauthenticated` to every Result, and keeps AUTH blocked unless `insecureAuthOverUnverifiedTls: true` is also set.
 
@@ -807,7 +818,7 @@ wire.writeLine("STARTTLS")                        // alone; never pipelined
 r = readReply(Stage::StartTls, t.command, adv); r ≠ 220 → mode rules (§4.1)   // Opportunistic may return false here
 wire.assertNothingBeforeTls():
     own buffer === ''  AND  io.unreadBytes() === 0                // read buffer is 0; unreadBytes is a second check
-    AND (!io.pollReadable() OR io.readSome(64, PROBE) === Timeout)
+    AND (!io.pollReadable() OR io.readSome(READ_CHUNK, PROBE) === Timeout)   // never a short read (V8)
         bytes → SmtpException(Injection, Permanent) → Broken, NO handshake     (CVE-2011-0411 class; P2)
         Eof   → SmtpException(ConnectionLost, Transient)                       ('' is never treated as benign)
 io.enableTls(context, crypto) → failure: close at once (no plaintext QUIT); classify (§4.3)
@@ -852,7 +863,7 @@ attempts ≤ 2, rules evaluated IN THIS ORDER:
     432 / 454 / other 4yz → Auth, Transient (432: hint "password change required")
     421 → Broken, Transient
 ```
-**Token provider failures** (research item 126). The provider is always called while the session is Ready and before any AUTH byte of that attempt is written, so nothing credential-related is in flight. It throws an `\Exception` (e.g. the token endpoint is down) → QUIT and discard the session, then `SmtpException(Auth, Transient, scope Session, command null, retrySafe: true, previous: $e)`. It throws an `\Error` (e.g. a `TypeError` from a buggy provider), or returns a non-string or a token failing the syntax check (§5.3) → QUIT, then `SmtpException(Auth, Permanent, previous: $e when thrown)`; retrying a broken provider cannot help. The same rules apply to `provider(true)`.
+**Token provider failures** (research item 126). The provider is always called while the session is Ready and before any AUTH byte of that attempt is written, so nothing credential-related is in flight. It throws an `\Exception` (e.g. the token endpoint is down) → QUIT and discard the session, then `SmtpException(Auth, Transient, scope Session, command null, retrySafe: true, previous: $e)`. The one `\Exception` this rule excludes is `UsageException`: a provider that calls back into the same `Mailer` (re-entrancy, X15) gets the `UsageException` propagated to the caller as such, per §8.1, after the QUIT (no AUTH byte is sent). It throws an `\Error` (e.g. a `TypeError` from a buggy provider), or returns a non-string or a token failing the syntax check (§5.3) → QUIT, then `SmtpException(Auth, Permanent, previous: $e when thrown)`; retrying a broken provider cannot help. The same rules apply to `provider(true)`.
 
 **Other rules.** No SASLprep and no NFC: credentials are sent as the caller's UTF-8 bytes, identically on every host (D15). authzid is always empty. No re-EHLO after AUTH (PLAIN, LOGIN and XOAUTH2 negotiate no security layer).
 
@@ -913,7 +924,7 @@ Message ─Renderer::render()─▶ Rendered{headers, Spool, bodySize, needsSmtp
 
 ### 6.4 Addresses and IDN
 - **Parser:** hand-written recursive descent for RFC 5322 §3.4, never `filter_var`: name-addr and bare addr-spec, quoted names with commas and escaped quotes, nested comments (dropped), groups (flattened, names discarded). obs-route and obs-local-part are rejected with a clear error.
-- **Validation:** local part 64, domain 255, label 63, path 256; the local-part case is never changed; envelope output uses the least quoting needed.
+- **Validation:** local part 64, domain 255, label 63, path 256; the local-part case is never changed; envelope output uses the least quoting needed. A quoted local part may not hold SP, `<` or `>` even inside the quotes (RFC 5321 qtextSMTP would allow them; §6.4's MAIL/RCPT guarantee below wins), and `parse()`/`parseList()` refuse HTAB like every C0 control (an address is a structured value; a caller who unfolds a received header turns HTAB into SP first).
 - **IDN (`Idna::toAscii`).** With intl: UTS #46 non-transitional with BIDI, CONTEXTJ and STD3 checks, `$info['errors']` checked. Without intl: the built-in RFC 3492 encoder per label with `xn--`, ASCII labels untouched, ASCII lower-casing, length and hyphen checks, and warning `idn-not-normalized` whenever a U-label was converted (the caller must then supply NFC input).
 - **Envelope.** Reverse path: `send(from:)`, else Sender, else From; `'<>'` is the null sender. Recipients: `send(to:)` (each entry one mailbox), else `recipients()`. **An empty de-duplicated recipient list** (no To, Cc or Bcc, or an empty `to:` override) → `MessageException(field: 'envelope.to')` before rendering and before any I/O (research item 158). The same validator guards MAIL and RCPT, so `>`, SP and CRLF can never get in.
 - **Alignment.** If the reverse-path domain aligns (relaxed) with neither From nor DKIM `d=` → warning `envelope-misaligned`.
@@ -1042,8 +1053,8 @@ Header inputs: rejected in the setter, never stripped (M33). Text and HTML: `/\r
 
 ### 8.4 Keeping secrets out of logs and traces (T4, I13)
 1. **`Secret` everywhere** (the home of this rule; D31). Credentials exist only as `Secret` inside the library. Storage (V5): a private **instance** property holding a `static fn` closure that captures a per-instance anonymous holder object whose `__debugInfo()` returns `[]`, so `var_export($secret)`, `(array)$secret`, and `var_dump`/`print_r`/`json_encode` of the cast never show the value. `__debugInfo` is masked; there is no `__toString`; `wipe()` clears the value after use. `__serialize` returns `['secret' => '[redacted]']`; `__unserialize` gives a **poisoned** Secret whose `reveal()` throws `UsageException`.
-2. **Serialisable traces.** `serialize($e)` must succeed for every library exception (with `zend.exception_ignore_args=0`), so frameworks, queue workers and test isolation don't break on the error path. PHP refuses to serialise a Closure, an `OpenSSLCertificate` or an `OpenSSLAsymmetricKey` anywhere in a trace's arguments (V7), so: (a) no library method that can throw keeps one of them, or an injected object, in a parameter: the public entry points that take one (`Mailer::__construct`, `Message::__construct`, `Message::toString`, the `Dkim` factories) move it to a property or local and null the parameter first (the scrub step, §2.5); the internal constructors that take one (`Session`, `Wire`, `Renderer`) never throw; `Session::open()`/`startTls()` read `verifyPeer` and `pins` from properties; certificates stay in locals and properties; (b) every library class that can be a trace argument and holds one of them, an injected object or a resource (`Mailer`, `Message`, `Dkim`, `Secret`, `Session`, `Wire`, `Spool`, `StreamByteStream`) has `__serialize()` returning a one-key placeholder and `__unserialize()` giving an inert object (every method throws `UsageException`; a Spool is closed); (c) `verifyPeer` gets PEM strings (§4.3); (d) every `Guard::run` call site catches `\Throwable` and keeps only class and message. A `previous` thrown by caller code (token provider, `verifyPeer`) is kept as thrown; frames of the caller's own code are the caller's concern.
-3. **Scrub, then validate (V2).** Every function receiving a raw credential first moves it into a `Secret` and assigns `null` to the parameter; nothing before that can throw. All validation runs in private methods whose only arguments are objects.
+2. **Serialisable traces.** `serialize($e)` must succeed for every library exception (with `zend.exception_ignore_args=0`), so frameworks, queue workers and test isolation don't break on the error path. PHP refuses to serialise a Closure, an `OpenSSLCertificate` or an `OpenSSLAsymmetricKey` anywhere in a trace's arguments (V7), so: (a) no library method that can throw keeps one of them, or an injected object, in a parameter: the public entry points that take one (`Mailer::__construct`, `Message::__construct`, `Message::toString`, the `Dkim` factories) move it to a property or local and null the parameter first (the scrub step, §2.5); the internal constructors that take one (`Session`, `Wire`, `Renderer`) never throw; `Session::open()`/`startTls()` read `verifyPeer` and `pins` from properties; no frame that can throw holds the `Wire`, `Session` or `ByteStream` as an argument (a `ScriptedStream` keeps every byte written, so a dumped trace would show them: `Sasl` is an instance, and `Mailer` keeps its `Session` in a property); certificates stay in locals and properties; (b) every library class that can be a trace argument and holds one of them, an injected object or a resource (`Mailer`, `Message`, `Dkim`, `Secret`, `Session`, `Wire`, `Spool`, `StreamByteStream`) has `__serialize()` returning a one-key placeholder and `__unserialize()` giving an inert object (every method throws `UsageException`; a Spool is closed); (c) `verifyPeer` gets PEM strings (§4.3); (d) every `Guard::run` call site catches `\Throwable` and keeps only class and message. A `previous` thrown by caller code (token provider, `verifyPeer`) is kept as thrown; frames of the caller's own code are the caller's concern.
+3. **Scrub, then validate (V2).** Every function receiving a raw credential first moves it into a `Secret` and then empties the parameter with `\settype($param, 'null')`, never `$param = null` (V11); nothing before that can throw. All validation runs in private methods whose only arguments are objects.
 4. **No throwing frame holds a revealed secret.** `ByteStream` methods never throw; they return `IoEvent`. **Every `StreamByteStream` method catches `\Throwable`** (including internal `TypeError`/`ValueError` from a closed resource), returns `IoEvent::Error` or its sentinel, and keeps only class and message; the Throwable is discarded because its trace holds the revealed bytes. **`Guard` captures `E_DEPRECATED` and `E_USER_DEPRECATED` as well as warnings and notices**, so no application error handler (many throw on deprecations) runs inside a frame whose argument is a credential line. Key loading and signing in `Dkim` catch `\Throwable` at that frame the same way. Credential lines go out only through `Wire::writeSecretLine(Secret)`: `reveal()` appears only in the expression passed to the non-throwing `writeSome()`, and the caller raises any exception after that frame returned. `Sasl` builds messages as `Secret`. Guard closures follow the single-internal-call convention (§2.1).
 5. **`#[\SensitiveParameter]`** is on every credential parameter (ignored by 8.1, used by 8.2+). **Residual risk on 8.1 (V3):** a wrong type for *another* argument of the same call makes the engine throw at binding time and record the raw credential. Mitigations: on 8.1 pass `Secret::of($pw)` (its single argument can't fail on a neighbour), or run with `zend.exception_ignore_args=On` (the production ini default).
 6. **Exception messages** contain only sanitised server text (≤ 200 characters), never credentials.
@@ -1062,7 +1073,7 @@ Header inputs: rejected in the setter, never stripped (M33). Text and HTML: `/\r
 ### 9.1 Runner: `tests/run.php`
 **Usage:** `php tests/run.php [--filter=RE] [--bless]`. Tests run on whatever PHP ≥ 8.1 is installed; 8.1 compatibility is kept by the §2.1 rules and SyntaxFloorTest. Running the suite once on an 8.1 binary before a release is recommended when one is available.
 
-- **Discovery.** The runner requires `../tehsmtp.php`, then `tests/lib/*`, then globs `tests/**/*Test.php`. Tests register with `test(string $name, \Closure $fn)` or `dataset($name, iterable $cases, \Closure $fn)`. `skip($reason)` throws `SkipTest` (e.g. sodium tests without the extension, which then test the missing-extension error instead). Live tests skip unless `TEHSMTP_LIVE_*` variables are set.
+- **Discovery.** The runner requires `../src/tehsmtp.php` (or the file named by the `TEHSMTP_LIB` environment variable), then `tests/lib/*`, then globs `tests/**/*Test.php`. Tests register with `test(string $name, \Closure $fn)` or `dataset($name, iterable $cases, \Closure $fn)`. `skip($reason)` throws `SkipTest` (e.g. sodium tests without the extension, which then test the missing-extension error instead). Live tests skip unless `TEHSMTP_LIVE_*` variables are set.
 - **Warnings are failures.** `error_reporting(E_ALL)`, and the runner's handler makes **any** warning, notice or deprecation during a test a failure (this catches the 8.1 null-to-internal-parameter deprecations). Deprecations inside Guard frames bypass that handler by design; they reach the runner through `Guard::$deprecationSink`, set by `tests/bootstrap.php`, and fail the test the same way.
 - **Per-test checks.** After each test the runner pushes a sentinel handler, pops it and checks that the previous handler is its own; checks that `Guard::$deprecationSink` is still the bootstrap's closure; and, for protocol and integration tests, that `ini_get_all()` is unchanged (GlobalStateTest, I9).
 - **Assertions.** `assert()` is never used. `Assert::same/true/matches/count/contains`; `Assert::bytes` (a `json_encode` diff plus the first differing offset, so CR and LF are visible); `Assert::throws(class, fn, ?Reason, ?contains)`, which returns the throwable for inspection.
@@ -1080,9 +1091,10 @@ tests/  run.php  bootstrap.php (sets Guard::$deprecationSink)
                 fakeserver.php CertFactory; oracles/ DkimVerifier MimeDecoder EncodedWordDecoder QpDecoder Rfc2231Decoder
   unit/         one directory per internal class;  vectors/  one file per RFC (5321 … 8463) plus Xoauth2
   protocol/     scripted flows through Mailer;  stream/  SocketPair tests
-  compat/       DoubleIncludeTest SyntaxFloorTest GlobalStateTest
+  compat/       DoubleIncludeTest SyntaxFloorTest GlobalStateTest ForbiddenCallsTest GuardFramesTest ReadmeTest
   integration/  FakeServer Tls StartTlsInjection Timeouts Ipv6 PortMismatch VerifyPeer
   live/         opt-in with TEHSMTP_LIVE_* (Gmail XOAUTH2, M365 two-step, local Postfix)
+  regression/   one file per fixed defect, named for the behaviour (facade/CallbackReentrancyTest)
   fixtures/     golden/*.eml  dkim/ (RFC 8463 keys + message, test keys)  rfc/*.txt
 ```
 
@@ -1129,7 +1141,7 @@ C~ ^AUTH PLAIN \S+$            regular-expression expectation
 - **Replies / EHLO:** bare `250`; mixed codes; 1yz, 6yz, 260; stray 3yz; bare LF; line > 16 KiB; > 256 lines; **trickle against the absolute deadline**; enhanced-code class mismatch and leading zeros; **`550-5.1.1 a` / `550 5.7.1 b` → 5.1.1 plus `enhanced-code-inconsistent`**; legacy `AUTH=`; SIZE of 0, missing, 20 digits or `abc`; **a 12 KiB 334 challenge decodes intact**; EHLO 220 → Protocol; EHLO 503/530/552 → Rejected; EHLO 502 with credentials → Capability, no HELO; post-TLS EHLO 554 → Rejected (no HELO).
 - **Protocol flows** (scripted; each runs pipelined and serial and checks outcome, Reason, `scope` and `command`): every reply rule of §3.2–§3.8, §4.1 and §5.2 and every preflight rule of §3.5 has a flow. The non-obvious ones: XOAUTH2 in all three IR modes; 334 JSON → empty line → 535; 401 → refresh → 235; provider `\Exception` → QUIT written, Auth, Transient, `retrySafe`, `previous` = the provider's exception; provider `TypeError` → Auth, Permanent; `verifyPeer` false → TlsVerify (STARTTLS: QUIT over TLS; Implicit: close, no QUIT); `verifyPeer` throwing → TlsVerify with `previous` set; a forged EHLO 502 under StartTls → fail closed, no HELO; injection after 220 → no handshake; **452, then 550 for the rest of the group → carried and delivered, same outcomes as serial**; 552 5.2.2 vs 5.5.3 vs bare 552; MAIL 550 → serial sends **no RCPT**; **452 on a batch's second MAIL → QUIT, reconnect, success; 452 again → Transient + `per-connection-limit`**; **RCPTMAX=2 with 5 recipients → chunks of 2, 2, 1; MAILMAX=2 → QUIT and reconnect before the third message**; timeout after "." → `DeliveryUnknownException` with earlier chunks delivered; terminator write failure → Unknown; idle EOF → one reconnect, nothing sent twice; **SMTPUTF8 without 8BITMIME → Capability, no MAIL written**; **`spoolDir` + DKIM send leaves no file behind**; empty envelope → MessageException before any write.
 - **Construction** (one case per §2.5 bullet): host, port, `connectAddress`, `bindTo` and `idDomain` syntax; every credential rule; every TLS rule, including each non-allowlisted `sslOptions` key refused (`verify_peer`, `allow_self_signed`, `peer_name`, `peer_fingerprint`, `cafile`, …), `insecureSkipVerify`/`caFile`/`pins` with None or Opportunistic, `verifyPeer` with None, each `tlsMin` value and the 1.3/OpenSSL check, bad pins; the port/mode check with and without `allowUnusualPort`; `maxRecipients < 1`; `helo`; a bad `spoolDir`; a non-`Dkim` element; allOrNothing over `maxRecipients`.
-- **Misuse** (each `UsageException`): a pid mismatch through `Session::forgePid()` (Windows has no fork); re-entrancy (`send()` from the logger); `clone $mailer`; an unserialized Mailer, Message, Dkim and Secret.
+- **Misuse** (each `UsageException`): a pid mismatch through `Session::forgePid()` (Windows has no fork); re-entrancy (`send()`, `connect()` or `ping()` from the logger, from the XOAUTH2 token provider or from `verifyPeer`, each with the connection closed and the Mailer reusable afterwards); `clone $mailer`; an unserialized Mailer, Message, Dkim and Secret.
 - **TLS context** (ServerProcess + CertFactory): pin mismatch under STARTTLS (QUIT over TLS) and under Implicit (close); SNI off for IP literals; the crypto mask for each `tlsMin`, including 33 alone below OpenSSL 1.1.1 (the mask function takes the version as a parameter); `insecureSkipVerify` → `* TLS NOT VERIFIED`, `tls-unauthenticated`, AUTH still blocked without the second opt-in; `details['tlsDiagnostics']` on a TlsVerify; the handshake-warning mapping.
 - **Lifecycle** (ScriptedStream): `connect()` returns `info()` after AUTH; `ping()` true on Ready and false after the session was discarded; `close()` idempotent and never throwing; `info()` contents; the destructor QUITs only when the pid matches and the Mailer is not inert.
 - **Warnings** (one trigger per stable code): `envelope-misaligned`, `dkim-misaligned`, `dkim-weak-key`, `display-name-at-sign`, `idn-not-normalized`, `legacy-tls`, `long-plain-credential`, `auth-long-initial-response`, `helo-fallback`, `plaintext-session`, `tls-unauthenticated`, `dsn-dropped`, `per-connection-limit`, `cid-dangling`, `cid-unreferenced`, `bare-lf-from-server`, `enhanced-code-mismatch`, `enhanced-code-inconsistent`, `php-deprecation`.
@@ -1283,7 +1295,7 @@ One line per pitfall, or per group sharing one handling: the pitfall, then where
 ## 11. Repo layout and build order
 
 ```
-tehsmtp.php      ← the ONLY shipped file
+src/             ← the ONLY shipped code: tehsmtp.php (entry + core), Message.php, Dkim.php, Protocol.php, Mailer.php (§2.1)
 README.md        see the list below
 .gitattributes   * text=auto  *.php text eol=lf  *.md text eol=lf  tests/fixtures/** -text  *.eml -text  *.pem -text
 .editorconfig  .gitignore (tests/.tmp/)
@@ -1331,12 +1343,13 @@ tests/           §9.2
 
 **Resolved decisions** (the user's final answers to the earlier open questions, plus the lean rewrite):
 1. **License: none.** No license file, header or README section.
-2. **Composer: none.** The single file is the only distribution.
+2. **Composer: none.** The `src/` folder is the only distribution.
 3. **Built messages stay strictly 7-bit** (S1, D5). No 8-bit opt-in.
 4. **No failover.** Exactly one SMTP server per `Mailer` (D19).
 5. **UTF-8-only input API** (D27).
 6. **No pre-built-message API and no forwarding** (the former sendRaw and the forwarding API): every message is built through `Message` and `send()` (S8). D16, D17 and D36 are withdrawn and their numbers not reused.
 7. **Lean process** (D37): every feature and correctness decision kept; process scaffolding dropped.
+8. **Packaging: five files in `src/`** (the user allowed up to about six): `tehsmtp.php` (entry + core), `Message.php`, `Dkim.php`, `Protocol.php`, `Mailer.php` (§2.1). Wherever this document says "the shipped file", read "the five files in `src/`": DoubleIncludeTest includes the entry point and copies the whole folder; SyntaxFloorTest and the forbidden-call review cover every file in `src/`.
 
 Each entry: the decision, why, and (where not obvious) what was rejected. Entries marked *Deviation* depart from a research item on purpose.
 
@@ -1373,7 +1386,7 @@ Each entry: the decision, why, and (where not obvious) what was rejected. Entrie
 - **D33** A `scope` enum and a redacted `command` on both runtime exceptions (§8.3; research item 214).
 - **D34** `authInitialResponse: 'auto' | 'always' | 'never'` (§5.3; research item 122). *Deviation:* `'always'` beyond 512 octets leaves RFC 4954 §4, as an explicit, warned opt-in.
 - **D35** `Guard` captures deprecations separately, and the test sink is the one static property (§8.5; Y13): application handlers never run inside a frame holding revealed bytes, yet our own deprecations still fail the suite.
-- **D37** Lean process: the §2.1 conventions with one convention check (SyntaxFloorTest) besides the invariant tests; no requirement gate or waiver file (deviations are marked here); tests on any installed PHP ≥ 8.1, with 8.1 recommended before release; a minimal runner; README-only docs. 8.2+ syntax and 8.2+ symbols are the slips a suite on a newer PHP cannot see. *Rejected:* a lint for every rule; a per-requirement release gate; a dual-version matrix; per-topic docs.
+- **D37** Lean process: the §2.1 conventions with one convention check (SyntaxFloorTest) besides the invariant tests (the R6 release added the forbidden-call and Guard-frame scans and the README check, §2.1); no requirement gate or waiver file (deviations are marked here); tests on any installed PHP ≥ 8.1, with 8.1 recommended before release; a minimal runner; README-only docs. 8.2+ syntax and 8.2+ symbols are the slips a suite on a newer PHP cannot see. *Rejected:* a lint for every rule; a per-requirement release gate; a dual-version matrix; per-topic docs.
 
 ---
 

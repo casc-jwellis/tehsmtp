@@ -1,0 +1,31 @@
+Date: Sun, 05 Apr 2026 06:07:08 +0200
+From: Ann Lee <ann@xn--bcher-kva.de>
+Sender: Assistant <assistant@xn--bcher-kva.de>
+Reply-To: "Lee, Ann" <ann+reply@example.com>,
+ =?UTF-8?B?RGFzIFRlYW0gZsO8ciBHcsO8w59l?= <team@example.com>
+To: Recipient 1 <recipient1@example.org>,
+ Recipient 2 <recipient2@example.org>, Recipient 3 <recipient3@example.org>,
+ Recipient 4 <recipient4@example.org>, Recipient 5 <recipient5@example.org>,
+ Recipient 6 <recipient6@example.org>
+Cc: =?UTF-8?B?5pel5pys6Kqe44Gu5ZCN5YmN5pel5pys6Kqe44Gu5ZCN5YmN5pel?=
+ =?UTF-8?B?5pys6Kqe44Gu5ZCN5YmN5pel5pys6Kqe44Gu5ZCN5YmN5pel5pys?=
+ =?UTF-8?B?6Kqe44Gu5ZCN5YmN?= <cjk@example.org>, plain@example.org
+Subject: Re: a long subject that must fold a long subject that must fold a
+ long subject that must fold a long subject that must fold and
+ =?UTF-8?B?w7xtbGF1dHM=?=
+Message-ID: <fixed.1@example.com>
+In-Reply-To: <parent.1@example.com>
+References: <root.0@example.com> <parent.1@example.com>
+ <xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com>
+List-Unsubscribe: <https://example.com/unsubscribe/0f3a9c>,
+ <mailto:unsubscribe@example.com?subject=unsubscribe>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+Auto-Submitted: auto-generated
+X-Campaign: Spring =?UTF-8?B?4oKsdXJv?= sale
+X-Folded: one;
+	two
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Headers.

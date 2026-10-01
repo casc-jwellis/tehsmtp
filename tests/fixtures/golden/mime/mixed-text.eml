@@ -1,0 +1,24 @@
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+From: Ann Lee <ann@example.com>
+To: Bob <bob@example.org>
+Subject: Golden
+Message-ID: <695735a5.46036653ff28504852a661f12c369d05@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_05129d7d057e010b59f0480d"
+Content-Transfer-Encoding: 7bit
+
+This is a multi-part message in MIME format.
+--=_05129d7d057e010b59f0480d
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+See attached.
+--=_05129d7d057e010b59f0480d
+Content-Type: application/octet-stream; name=data.bin
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=data.bin
+
+AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC
+/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/AAEC/f7/
+AAEC/f7/
+--=_05129d7d057e010b59f0480d--

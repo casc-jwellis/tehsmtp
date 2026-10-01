@@ -562,17 +562,4 @@ It deviates in three ways:
 
 ---
 
-The experiment scripts can seed the test harness (fake server scenarios, proc_open launcher, certificate generation with a minimal config). They are in `C:\Users\Jerry\AppData\Local\Temp\claude\C--Users-Jerry-Documents-GitHub-tehsmtp\529c9912-2150-46db-9756-39369e838b5d\scratchpad\`:
-- `server.php`
-- `lib.php`
-- `gencert.php`
-- `sock.php`
-- `tls.php`
-- `tls2.php`
-- `misc.php`
-- `qp.php`
-- `qp2.php`
-- `hdr.php`
-- `partial.php`
-- `order.php`
-- `chain.php`
+The experiments behind these findings were throwaway scripts (a fake server, a `proc_open` launcher, certificate generation, TLS, quoted-printable and header probes). They are not part of the repository; their results are recorded above and in `docs/DESIGN.md` (V1-V11), and the test harness in `tests/support/` is built from the design, not from them.

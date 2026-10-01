@@ -1,2 +1,13 @@
-# Auto detect text files and perform LF normalization
+# Line endings (§11, M52, G36). PHP and Markdown are always LF, whatever core.autocrlf says, so
+# the protocol text in tests is byte-identical on every checkout.
 * text=auto
+*.php text eol=lf
+*.md text eol=lf
+
+# Byte-exact fixtures: never converted. Golden .eml files and RFC vectors contain CRLF on purpose.
+tests/fixtures/** -text
+*.eml -text
+*.pem -text
+
+# Sample attachments of the examples: binary, byte-exact.
+examples/assets/** -text

@@ -1,0 +1,61 @@
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+From: Shop <orders@shop.example>
+To: Dan <dan@example.net>
+Cc: "Lee, Carol" <carol@example.org>
+Subject: Your invoice =?UTF-8?B?4oSWMTA0MiDinJQ=?=
+Message-ID: <695735a5.46036653ff28504852a661f12c369d05@shop.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_05129d7d057e010b59f0480d"
+Content-Transfer-Encoding: 7bit
+
+This is a multi-part message in MIME format.
+--=_05129d7d057e010b59f0480d
+Content-Type: multipart/alternative; boundary="=_07d12e12c45ad6b88ce16091"
+Content-Transfer-Encoding: 7bit
+
+--=_07d12e12c45ad6b88ce16091
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Hello Ann,
+your invoice is attached.
+
+--=_07d12e12c45ad6b88ce16091
+Content-Type: multipart/related; type="text/html";
+ boundary="=_f731bd58141dd825c82f4502"
+Content-Transfer-Encoding: 7bit
+
+--=_f731bd58141dd825c82f4502
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<p>Hello Ann,</p>
+<img src="cid:5aca865429c87218a5bf3529022bd80f@cid.invalid" alt="Shop">
+
+--=_f731bd58141dd825c82f4502
+Content-Type: image/png; name=logo.png
+Content-Transfer-Encoding: base64
+Content-ID: <5aca865429c87218a5bf3529022bd80f@cid.invalid>
+Content-Disposition: inline; filename=logo.png
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4DwAAAQEABRjYTgAA
+AABJRU5ErkJggg==
+--=_f731bd58141dd825c82f4502--
+
+--=_07d12e12c45ad6b88ce16091--
+
+--=_05129d7d057e010b59f0480d
+Content-Type: application/pdf; name=invoice-1042.pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=invoice-1042.pdf
+
+JVBERi0xLjQKJSBpbnZvaWNlIDEwNDIK
+--=_05129d7d057e010b59f0480d
+Content-Type: text/csv; name="_berweisung _.csv";
+ name*=utf-8''%C3%9Cberweisung%20%E2%82%AC.csv
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="_berweisung _.csv";
+ filename*=utf-8''%C3%9Cberweisung%20%E2%82%AC.csv
+
+c2t1LHF0eQ0KQS0xLDINCg==
+--=_05129d7d057e010b59f0480d--

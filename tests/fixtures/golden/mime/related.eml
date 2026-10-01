@@ -1,0 +1,25 @@
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+From: Ann Lee <ann@example.com>
+To: Bob <bob@example.org>
+Subject: Golden
+Message-ID: <695735a5.46036653ff28504852a661f12c369d05@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; type="text/html";
+ boundary="=_05129d7d057e010b59f0480d"
+Content-Transfer-Encoding: 7bit
+
+This is a multi-part message in MIME format.
+--=_05129d7d057e010b59f0480d
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<img src="cid:3da9971fbdacd676942e6fbb7f65e3ed@cid.invalid">
+--=_05129d7d057e010b59f0480d
+Content-Type: image/png; name=dot.png
+Content-Transfer-Encoding: base64
+Content-ID: <3da9971fbdacd676942e6fbb7f65e3ed@cid.invalid>
+Content-Disposition: inline; filename=dot.png
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4DwAAAQEABRjYTgAA
+AABJRU5ErkJggg==
+--=_05129d7d057e010b59f0480d--
